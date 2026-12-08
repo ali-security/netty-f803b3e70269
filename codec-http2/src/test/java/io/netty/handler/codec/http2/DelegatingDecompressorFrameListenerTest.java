@@ -25,6 +25,8 @@ import io.netty.handler.codec.compression.SnappyFrameEncoder;
 import io.netty.util.AsciiString;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
@@ -35,7 +37,11 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static io.netty.handler.codec.http.HttpHeaderNames.CONTENT_ENCODING;
+import static io.netty.handler.codec.http2.Http2Exception.streamError;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.anyBoolean;
@@ -162,6 +168,38 @@ public class DelegatingDecompressorFrameListenerTest {
         } finally {
             received.release();
         }
+    }
+
+    @Test
+    public void decompressedBufferIsReleasedWhenListenerThrows() throws Exception {
+        final Http2Exception failure = streamError(STREAM_ID, Http2Error.INTERNAL_ERROR, "boom");
+        when(listener.onDataRead(any(ChannelHandlerContext.class), anyInt(), any(ByteBuf.class), anyInt(),
+                anyBoolean())).thenAnswer(new Answer<Integer>() {
+            @Override
+            public Integer answer(InvocationOnMock invocation) throws Throwable {
+                ByteBuf data = (ByteBuf) invocation.getArguments()[2];
+                if (data.isReadable()) {
+                    throw failure;
+                }
+                return (Integer) invocation.getArguments()[3];
+            }
+        });
+
+        final ByteBuf compressed = snappyCompress(new byte[CHUNKS * CHUNK_SIZE]);
+        try {
+            Http2Exception thrown = assertThrows(Http2Exception.class, new Executable() {
+                @Override
+                public void execute() throws Throwable {
+                    decompressorListener.onDataRead(ctx, STREAM_ID, compressed, 0, false);
+                }
+            });
+            assertSame(failure, thrown);
+        } finally {
+            compressed.release();
+        }
+        assertFalse(allocator.allocated.isEmpty());
+        // Neither the chunk handed to the failing listener nor any chunk decompressed afterwards may be retained.
+        assertEquals(0, allocator.liveBuffers());
     }
 
     private static ByteBuf snappyCompress(byte[] data) {
