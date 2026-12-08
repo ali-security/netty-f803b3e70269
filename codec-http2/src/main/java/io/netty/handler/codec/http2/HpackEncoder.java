@@ -98,7 +98,9 @@ final class HpackEncoder {
         maxHeaderTableSize = DEFAULT_HEADER_TABLE_SIZE;
         maxHeaderListSize = MAX_HEADER_LIST_SIZE;
         // Enforce a bound of [2, 128] because hashMask is a byte. The max possible value of hashMask is one less
-        // than the length of this array, and we want the mask to be > 0.
+        // than the length of this array, and we want the mask to be > 0. There is also simply an
+        // upper limit on how many entries can be safely held, as headerFields will have duplicate
+        // entries every time a header name is used, and thus form a long collision chain.
         headerFields = new HeaderEntry[findNextPositivePowerOfTwo(max(2, min(arraySizeHint, 128)))];
         hashMask = (byte) (headerFields.length - 1);
         head.before = head.after = head;
@@ -205,6 +207,11 @@ final class HpackEncoder {
             throw connectionError(PROTOCOL_ERROR, "Header Table Size must be >= %d and <= %d but was %d",
                     MIN_HEADER_TABLE_SIZE, MAX_HEADER_TABLE_SIZE, maxHeaderTableSize);
         }
+        // While the receiver may allow a larger table, it is important to cap the local impact of
+        // hash collisions and memory use. The cap never drops below the default 4 KiB table, so the
+        // default is still allowed when using the default 16 arraySizeHint.
+        maxHeaderTableSize = Math.min(maxHeaderTableSize,
+                Math.max(DEFAULT_HEADER_TABLE_SIZE, headerFields.length * 64L));
         if (this.maxHeaderTableSize == maxHeaderTableSize) {
             return;
         }
